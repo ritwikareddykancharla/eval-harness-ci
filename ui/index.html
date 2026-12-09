@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Eval Harness CI — Human-Calibrated LLM-as-Judge Dashboard</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --ink: #0f172a;
+      --muted: #475569;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --blue: #1d4ed8;
+      --blue-bg: #dbeafe;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.5;
+    }
+    header {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 20px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+    header p { margin: 4px 0 0; font-size: 13px; color: #94a3b8; }
+    .meta-pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      padding: 6px 10px;
+      border-radius: 6px;
+      color: #cbd5e1;
+    }
+    main { max-width: 1280px; margin: 24px auto; padding: 0 24px 48px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+    .tab {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 16px; }
+    .card h3 { margin: 0 0 8px; font-size: 14px; color: var(--muted); font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--mono);
+    }
+    .badge-pass { background: var(--green-bg); color: var(--green); }
+    .badge-fail { background: var(--red-bg); color: var(--red); }
+    .badge-abort { background: var(--amber-bg); color: var(--amber); }
+    .badge-info { background: var(--blue-bg); color: var(--blue); }
+    .kpi-row { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0; }
+    .kpi {
+      flex: 1;
+      min-width: 110px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .kpi .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .kpi .val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; background: #f8fafc; }
+    td.num, th.num { text-align: right; font-family: var(--mono); }
+    .cm-grid {
+      display: grid;
+      grid-template-columns: 110px 1fr 1fr;
+      gap: 6px;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    .cm-cell {
+      padding: 12px 10px;
+      border-radius: 6px;
+      text-align: center;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+    }
+    .cm-head { background: #f1f5f9; font-family: var(--sans); font-weight: 600; font-size: 12px; color: var(--muted); }
+    .cm-ok { background: var(--green-bg); color: var(--green); font-weight: 700; }
+    .cm-err { background: var(--red-bg); color: var(--red); font-weight: 700; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 14px; }
+    .controls label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+    .controls select, .controls input {
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+      background: #fff;
+    }
+    .controls button {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 6px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    .diff-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      background: #fff;
+    }
+    .diff-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+    .resp-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      font-size: 12.5px;
+    }
+    .arch-wrap { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px; text-align: center; }
+    .arch-wrap img { max-width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Eval Harness CI — Human-Calibrated LLM-as-Judge &amp; PR Regression Gate</h1>
+      <p>Live HF Inference Router benchmark results · Zero simulated numbers · Blocking GitHub PR gate</p>
+    </div>
+    <div class="meta-pill" id="meta-pill">Loading results...</div>
+  </header>
+
+  <main>
+    <div class="tabs">
+      <button class="tab active" data-tab="calibration">1. Judge Calibration (κ &amp; Confusion Matrix)</button>
+      <button class="tab" data-tab="candidates">2. 3-Candidate Scorecard</button>
+      <button class="tab" data-tab="diff">3. PR Regression Diff &amp; Gate Simulator</button>
+      <button class="tab" data-tab="arch">4. Architecture Diagram</button>
+    </div>
+
+    <section id="tab-calibration" class="panel active">
+      <div class="grid-2" id="cal-cards"></div>
+      <div class="card">
+        <h2>Calibration Split Traces (20 Human-Labeled Items)</h2>
+        <div class="controls">
+          <label>Calibration Run
+            <select id="cal-trace-mode">
+              <option value="calibrated">calibrated (Qwen2.5-72B few-shot rubric)</option>
+              <option value="naive_72b">naive_72b (Qwen2.5-72B zero-shot)</option>
+              <option value="naive_8b">naive_8b (Llama-3.1-8B zero-shot)</option>
+            </select>
+          </label>
+        </div>
+        <div style="overflow-x:auto;">
+          <table id="cal-trace-table">
+            <thead>
+              <tr>
+                <th>Item</th><th>Category</th><th>Human</th><th>Judge</th><th>Agree</th><th>Judge Rationale</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-candidates" class="panel">
+      <div class="grid-3" id="cand-cards"></div>
+      <div class="card">
+        <h2>Per-Category Pass Rate &amp; Rubric Score Comparison (40-Item Golden Regression Split)</h2>
+        <div style="overflow-x:auto;">
+          <table id="cat-table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th class="num">v1-baseline</th>
+                <th class="num">v2-improved-pr</th>
+                <th class="num">Δ (v2 - v1)</th>
+                <th class="num">v3-regressed-pr</th>
+                <th class="num">Δ (v3 - v1)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-diff" class="panel">
+      <div class="card">
+        <h2>Interactive PR Gate Evaluator</h2>
+        <div class="controls">
+          <label>PR Candidate
+            <select id="diff-candidate">
+              <option value="v3-regressed-pr">v3-regressed-pr (Injected Regression)</option>
+              <option value="v2-improved-pr">v2-improved-pr (Improved PR)</option>
+            </select>
+          </label>
+          <label>Judge Calibration Run
+            <select id="diff-judge-mode">
+              <option value="calibrated">calibrated (Qwen2.5-72B rubric)</option>
+              <option value="naive_72b">naive_72b (Qwen2.5-72B zero-shot)</option>
+              <option value="naive_8b">naive_8b (Llama-3.1-8B zero-shot — triggers κ abort)</option>
+            </select>
+          </label>
+          <label>Min Cohen's κ Floor
+            <input id="diff-min-kappa" type="number" step="0.05" min="0" max="1" value="0.75" />
+          </label>
+          <button id="run-gate-btn">Evaluate PR Gate</button>
+        </div>
+        <div id="gate-summary"></div>
+      </div>
+
+      <div class="card">
+        <h2>Generated GitHub PR Comment (Markdown)</h2>
+        <pre id="pr-comment-pre">Loading...</pre>
+      </div>
+
+      <div class="card">
+        <h2>Item-Level Regressions (Baseline vs Candidate)</h2>
+        <div id="diff-items"></div>
+      </div>
+    </section>
+
+    <section id="tab-arch" class="panel">
+      <div class="arch-wrap">
+        <img src="/architecture.svg" alt="Eval Harness CI Architecture Diagram" />
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let STATE = { results: null, calData: null };
+
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    function pct(v) { return (v * 100).toFixed(1) + '%'; }
+    function pp(v) { return (v >= 0 ? '+' : '') + (v * 100).toFixed(1) + ' pp'; }
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderCalibration() {
+      const container = document.getElementById('cal-cards');
+      container.innerHTML = '';
+      const labels = {
+        calibrated: 'Calibrated Few-Shot Rubric Judge (72B)',
+        naive_72b: 'Naive Zero-Shot Judge (72B)',
+        naive_8b: 'Naive Zero-Shot Judge (8B)',
+      };
+      ['calibrated', 'naive_72b', 'naive_8b'].forEach(mode => {
+        const rep = STATE.calData.reports[mode];
+        if (!rep) return;
+        const badge = rep.passed_calibration
+          ? '<span class="badge badge-pass">CALIBRATED (κ ≥ ' + rep.min_kappa_threshold.toFixed(2) + ')</span>'
+          : '<span class="badge badge-abort">CI ABORT (κ &lt; ' + rep.min_kappa_threshold.toFixed(2) + ')</span>';
+        const cm = rep.confusion_matrix;
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h2>${labels[mode] || mode}</h2>
+            ${badge}
+          </div>
+          <div style="font-size:12px;color:var(--muted);font-family:var(--mono);">${esc(rep.judge_model)} · n=${rep.sample_count} · avg ${rep.avg_latency_ms.toFixed(0)} ms</div>
+          <div class="kpi-row">
+            <div class="kpi"><div class="label">Cohen's κ</div><div class="val">${rep.cohen_kappa.toFixed(3)}</div></div>
+            <div class="kpi"><div class="label">Spearman ρ</div><div class="val">${rep.spearman_rho.toFixed(3)}</div></div>
+            <div class="kpi"><div class="label">Agreement</div><div class="val">${pct(rep.agreement_rate)}</div></div>
+            <div class="kpi"><div class="label">F1 (P / R)</div><div class="val">${rep.f1.toFixed(2)}</div></div>
+          </div>
+          <h3>Confusion Matrix (Human Ground Truth vs Judge Verdict)</h3>
+          <div class="cm-grid">
+            <div class="cm-cell cm-head">Human \\ Judge</div>
+            <div class="cm-cell cm-head">Judge PASS</div>
+            <div class="cm-cell cm-head">Judge FAIL</div>
+            <div class="cm-cell cm-head">Human PASS</div>
+            <div class="cm-cell cm-ok">TP: ${cm.tp}</div>
+            <div class="cm-cell ${cm.fn ? 'cm-err' : ''}">FN: ${cm.fn}</div>
+            <div class="cm-cell cm-head">Human FAIL</div>
+            <div class="cm-cell ${cm.fp ? 'cm-err' : ''}">FP: ${cm.fp}</div>
+            <div class="cm-cell cm-ok">TN: ${cm.tn}</div>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+      renderCalTraces();
+    }
+
+    function renderCalTraces() {
+      const mode = document.getElementById('cal-trace-mode').value;
+      const tbody = document.querySelector('#cal-trace-table tbody');
+      const rows = STATE.calData.traces.filter(t => (t.run_key || t.judge_mode) === mode);
+      tbody.innerHTML = rows.map(t => `
+        <tr>
+          <td style="font-family:var(--mono);">${esc(t.item_id)}</td>
+          <td style="font-family:var(--mono);">${esc(t.category)}</td>
+          <td>${t.human_label ? 'PASS' : 'FAIL'} (${t.human_score}/5)</td>
+          <td>${t.judge_label ? 'PASS' : 'FAIL'} (${t.judge_score}/5)</td>
+          <td>${t.agreed ? '<span class="badge badge-pass">AGREE</span>' : '<span class="badge badge-fail">DISAGREE</span>'}</td>
+          <td>${esc(t.judge_rationale)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function renderCandidates() {
+      const cands = STATE.results.candidate_runs;
+      const gates = STATE.results.gate_decisions;
+      const cards = document.getElementById('cand-cards');
+      cards.innerHTML = '';
+      ['v1-baseline', 'v2-improved-pr', 'v3-regressed-pr'].forEach(name => {
+        const c = cands[name];
+        if (!c) return;
+        let badge = '<span class="badge badge-info">BASELINE</span>';
+        const g = gates[name];
+        if (g) {
+          badge = g.exit_code === 0
+            ? '<span class="badge badge-pass">CI PASS (exit 0)</span>'
+            : '<span class="badge badge-fail">CI BLOCKED (exit ' + g.exit_code + ')</span>';
+        }
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h2>${esc(name)}</h2>${badge}
+          </div>
+          <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-bottom:6px;">${esc(c.candidate_model)}</div>
+          <div style="font-size:13px;color:var(--muted);">${esc(c.description)}</div>
+          <div class="kpi-row">
+            <div class="kpi"><div class="label">Pass Rate</div><div class="val">${pct(c.pass_rate)}</div></div>
+            <div class="kpi"><div class="label">Mean Score</div><div class="val">${c.mean_score.toFixed(2)}/5</div></div>
+            <div class="kpi"><div class="label">p95 Latency</div><div class="val">${c.p95_generation_latency_ms.toFixed(0)}ms</div></div>
+          </div>
+        `;
+        cards.appendChild(div);
+      });
+
+      const cats = ['factual_accuracy', 'citation_grounding', 'policy_compliance', 'unanswerable_refusal'];
+      const b = cands['v1-baseline'];
+      const v2 = cands['v2-improved-pr'];
+      const v3 = cands['v3-regressed-pr'];
+      const tbody = document.querySelector('#cat-table tbody');
+      tbody.innerHTML = cats.map(cat => {
+        const bc = b.per_category[cat];
+        const c2 = v2.per_category[cat];
+        const c3 = v3.per_category[cat];
+        return `
+          <tr>
+            <td style="font-family:var(--mono);">${cat}</td>
+            <td class="num">${pct(bc.pass_rate)} (${bc.mean_score.toFixed(2)})</td>
+            <td class="num">${pct(c2.pass_rate)} (${c2.mean_score.toFixed(2)})</td>
+            <td class="num" style="color:${c2.pass_rate >= bc.pass_rate ? 'var(--green)' : 'var(--red)'};">${pp(c2.pass_rate - bc.pass_rate)}</td>
+            <td class="num">${pct(c3.pass_rate)} (${c3.mean_score.toFixed(2)})</td>
+            <td class="num" style="color:${c3.pass_rate >= bc.pass_rate ? 'var(--green)' : 'var(--red)'};">${pp(c3.pass_rate - bc.pass_rate)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function runGateView() {
+      const candidate = document.getElementById('diff-candidate').value;
+      const judge_mode = document.getElementById('diff-judge-mode').value;
+      const min_kappa = parseFloat(document.getElementById('diff-min-kappa').value || '0.75');
+
+      const [evalResp, diffResp] = await Promise.all([
+        fetch('/api/gate/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseline: 'v1-baseline', candidate, judge_mode, min_kappa }),
+        }).then(r => r.json()),
+        fetch(`/api/diff/${encodeURIComponent(candidate)}?baseline=v1-baseline&judge_mode=${encodeURIComponent(judge_mode)}`).then(r => r.json()),
+      ]);
+
+      const badgeClass = evalResp.exit_code === 0 ? 'badge-pass' : (evalResp.exit_code === 2 ? 'badge-abort' : 'badge-fail');
+      document.getElementById('gate-summary').innerHTML = `
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="badge ${badgeClass}">${esc(evalResp.status)} (exit ${evalResp.exit_code})</span>
+          <span style="font-family:var(--mono);font-size:13px;">Overall Pass Δ: ${pp(evalResp.overall_pass_rate_delta)} · Score Δ: ${(evalResp.overall_score_delta >= 0 ? '+' : '') + evalResp.overall_score_delta.toFixed(2)} · Judge κ: ${evalResp.calibration_kappa.toFixed(3)}</span>
+        </div>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:13px;">${evalResp.reasons.map(r => '<li>' + esc(r) + '</li>').join('')}</ul>
+      `;
+      document.getElementById('pr-comment-pre').textContent = evalResp.pr_comment_markdown;
+
+      const itemsDiv = document.getElementById('diff-items');
+      if (!evalResp.regressed_items.length) {
+        itemsDiv.innerHTML = '<p style="color:var(--green);font-size:13px;">Zero regressed items detected against v1-baseline.</p>';
+        return;
+      }
+      itemsDiv.innerHTML = evalResp.regressed_items.map(it => {
+        const bt = diffResp.baseline_traces[it.item_id];
+        const ct = diffResp.candidate_traces[it.item_id];
+        return `
+          <div class="diff-item">
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong><code>${esc(it.item_id)}</code> · <code>${esc(it.category)}</code></strong>
+              <span class="badge badge-fail">Baseline ${it.baseline_passed ? 'PASS' : 'FAIL'} (${it.baseline_score}/5) → Candidate ${it.candidate_passed ? 'PASS' : 'FAIL'} (${it.candidate_score}/5)</span>
+            </div>
+            <div style="font-size:13px;margin-top:4px;color:var(--muted);">${esc(it.query)}</div>
+            <div class="diff-cols">
+              <div class="resp-box"><strong>v1-baseline:</strong><br/>${esc(bt ? bt.response : '')}</div>
+              <div class="resp-box"><strong>${esc(candidate)}:</strong><br/>${esc(ct ? ct.response : '')}</div>
+            </div>
+            <div style="font-size:12px;margin-top:8px;color:var(--red);">
+              <strong>Judge rationale:</strong> ${esc(it.candidate_rationale)}
+              ${it.candidate_violations.length ? '<br/><strong>Violations:</strong> ' + esc(it.candidate_violations.join('; ')) : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function boot() {
+      const [results, calData] = await Promise.all([
+        fetch('/api/results').then(r => r.json()),
+        fetch('/api/calibration').then(r => r.json()),
+      ]);
+      STATE = { results, calData };
+      document.getElementById('meta-pill').textContent =
+        `Judge: ${results.judge_model} · Recorded: ${results.recorded_at_utc}`;
+      renderCalibration();
+      renderCandidates();
+      await runGateView();
+    }
+
+    document.getElementById('cal-trace-mode').addEventListener('change', renderCalTraces);
+    document.getElementById('run-gate-btn').addEventListener('click', runGateView);
+    boot().catch(err => {
+      document.getElementById('meta-pill').textContent = 'Error loading results: ' + err.message;
+    });
+  </script>
+</body>
+</html>

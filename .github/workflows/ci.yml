@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-offline-gate-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Lint with ruff
+        run: uv run ruff check src tests bench
+
+      - name: Run unit and integration test suite
+        run: uv run pytest -v
+
+      - name: Verify offline PR gate replay (v2-improved-pr MUST exit 0)
+        run: |
+          uv run eval-gate replay --candidate v2-improved-pr --comment-out /tmp/v2_comment.md
+          cat /tmp/v2_comment.md
+
+      - name: Verify offline PR gate replay (v3-regressed-pr MUST exit 1)
+        run: |
+          set +e
+          uv run eval-gate replay --candidate v3-regressed-pr --comment-out /tmp/v3_comment.md
+          CODE=$?
+          set -e
+          echo "v3-regressed-pr gate exit code: $CODE"
+          test "$CODE" -eq 1
+
+      - name: Verify offline uncalibrated judge abort (naive_8b judge MUST exit 2)
+        run: |
+          set +e
+          uv run eval-gate replay --judge-mode naive_8b --candidate v2-improved-pr
+          CODE=$?
+          set -e
+          echo "naive_8b judge abort exit code: $CODE"
+          test "$CODE" -eq 2
