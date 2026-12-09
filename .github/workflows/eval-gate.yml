@@ -30,23 +30,39 @@ permissions:
 jobs:
   live-regression-gate:
     runs-on: ubuntu-latest
-    if: ${{ secrets.HF_TOKEN != '' || github.event_name == 'workflow_dispatch' }}
     steps:
+      - name: Check HF_TOKEN availability
+        id: check_token
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -n "$HF_TOKEN" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "HF_TOKEN secret not configured; skipping live HF Router gate (offline replay runs in ci.yml)."
+          fi
+
       - name: Checkout repository
+        if: steps.check_token.outputs.has_token == 'true'
         uses: actions/checkout@v4
 
       - name: Install uv
+        if: steps.check_token.outputs.has_token == 'true'
         uses: astral-sh/setup-uv@v5
 
       - name: Set up Python 3.12
+        if: steps.check_token.outputs.has_token == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.check_token.outputs.has_token == 'true'
         run: uv sync --extra dev
 
       - name: Step 1 — Calibrate LLM Judge against 20-item human split (abort if kappa < floor)
+        if: steps.check_token.outputs.has_token == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
@@ -58,6 +74,7 @@ jobs:
             --traces-out /tmp/calibration_traces.jsonl
 
       - name: Step 2 — Run Baseline and PR Candidate on 40-item golden split
+        if: steps.check_token.outputs.has_token == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
@@ -68,6 +85,7 @@ jobs:
             --output /tmp/candidate.json --traces-out /tmp/candidate_traces.jsonl
 
       - name: Step 3 — Evaluate Blocking Regression Gate & Render PR Comment
+        if: steps.check_token.outputs.has_token == 'true'
         id: gate
         continue-on-error: true
         run: |
@@ -86,7 +104,7 @@ jobs:
           exit "$CODE"
 
       - name: Post PR Scorecard Comment
-        if: github.event_name == 'pull_request' && hashFiles('/tmp/pr_comment.md') != ''
+        if: steps.check_token.outputs.has_token == 'true' && github.event_name == 'pull_request' && hashFiles('/tmp/pr_comment.md') != ''
         uses: actions/github-script@v7
         with:
           script: |
@@ -100,7 +118,7 @@ jobs:
             });
 
       - name: Upload Eval Artifacts
-        if: always()
+        if: always() && steps.check_token.outputs.has_token == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: eval-gate-artifacts
@@ -110,4 +128,5 @@ jobs:
             /tmp/pr_comment.md
 
       - name: Enforce Gate Exit Code
+        if: steps.check_token.outputs.has_token == 'true'
         run: exit "${{ steps.gate.outputs.exit_code }}"
