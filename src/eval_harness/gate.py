@@ -203,6 +203,19 @@ def render_pr_comment(
     for reason in decision.reasons:
         lines.append(f"- {reason}")
 
+    if decision.exit_code == EXIT_ABORT_UNCALIBRATED:
+        lines.extend(
+            [
+                "",
+                (
+                    f"> **Scorecard withheld:** Judge calibration failed (`κ = {calibration.cohen_kappa:.3f}` "
+                    f"< floor `{decision.thresholds.min_kappa:.2f}`). Candidate verdicts are suppressed so an "
+                    "uncalibrated judge cannot approve or reject this Pull Request."
+                ),
+            ]
+        )
+        return "\n".join(lines) + "\n"
+
     lines.extend(
         [
             "",

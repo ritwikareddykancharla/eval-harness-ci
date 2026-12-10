@@ -208,6 +208,11 @@ async def test_end_to_end_pipeline_cli_and_fastapi(tmp_path: Path) -> None:
     tc = TestClient(app)
     assert tc.get("/health").json()["results_loaded"] is True
     assert tc.get("/").status_code == 200
+    assert tc.get("/architecture.svg").status_code == 200
+    assert tc.get("/data/results.json").status_code == 200
+    assert tc.get("/data/calibration.json").status_code == 200
+    assert tc.get("/data/candidate_traces.json").status_code == 200
+    assert tc.get("/data/secret.json").status_code == 404
     assert tc.get("/api/results").status_code == 200
     assert len(tc.get("/api/calibration").json()["traces"]) == 40
     assert set(tc.get("/api/candidates").json()["candidates"]) == {"v1-baseline", "v2-improved-pr", "v3-regressed-pr"}

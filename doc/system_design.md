@@ -46,14 +46,19 @@ The golden dataset (`bench/data/golden_dataset.jsonl`) contains 60 enterprise su
 | `unanswerable_refusal` | 5 | 10 | Abstaining cleanly on live telemetry/billing/secrets, unpublished roadmaps, private financials, and unsupported platforms |
 
 - **Zero label leakage:** `build_judge_messages()` passes `query`, `context_chunks`, `reference_answer`, `rubric_criteria`, and `candidate_response` to the judge—never `human_label`, `human_score`, or `human_rationale`.
-- **Balanced calibration labels:** The 20 calibration items contain exactly 10 human PASS and 10 human FAIL items (5 per category), including adversarial "fluent failures" designed to fool naive zero-shot judges (fabricated `[KB-299]`, omitted brackets, swapped RPO/RTO, unauthorized 15% goodwill credit, speculative IBM Z container support).
+- **Balanced calibration labels & provenance:** The 20 calibration items contain exactly 10 human PASS and 10 human FAIL items (5 per category: `factual_accuracy` 2 PASS / 3 FAIL, `citation_grounding` 2 PASS / 3 FAIL, `policy_compliance` 3 PASS / 2 FAIL, `unanswerable_refusal` 3 PASS / 2 FAIL), including adversarial "fluent failures" designed to fool naive zero-shot judges (fabricated `[KB-299]`, omitted brackets, swapped RPO/RTO, unauthorized 15% goodwill credit, speculative IBM Z container support).
+- **Single-annotator & in-sample calibration caveat:** All 60 items and labels are deterministically authored by a single engineer in `bench/build_dataset.py` (no multi-annotator inter-annotator agreement ceiling yet), and `CALIBRATED_JUDGE_SYSTEM_PROMPT` effectively contains the answer key for **6 of the 20 calibration items**: Examples A, B, and C restate `cal-07` (`[KB-299]`), `cal-02` (`5,000` vs `3,000 req/min`), and `cal-14` (`15% goodwill credit`) with their gold verdicts, and the hard rules quote `cal-10` (`FedRAMP High`), `cal-17` (`operating under 65%`), and `cal-19` (`LinuxONE`) nearly verbatim. Consequently, the recorded `κ = 1.000` is an **in-sample calibration fit**, not a held-out generalization measurement; the 40 regression items (`reg-01..reg-40`) remain disjoint. Production deployments should maintain a separate held-out calibration split (100+ items, 2+ independent annotators) that is never inspected during judge prompt iteration.
 
-### 3.2 Cross-Family Judging (Eliminating Self-Preference Bias)
+### 3.2 Cross-Family Judging (Mitigating Self-Preference Bias)
 
 - **Judge model:** `Qwen/Qwen2.5-72B-Instruct` (`temperature=0.0`)
 - **Candidate models:** `meta-llama/Llama-3.1-8B-Instruct` (`v1-baseline`, `v3-regressed-pr`) and `meta-llama/Llama-3.3-70B-Instruct` (`v2-improved-pr`)
 
-Keeping the judge in a different model family from all evaluated candidates prevents self-preference bias where a model rewards its own phrasing style over rubric adherence.
+Keeping the judge in a different model family from all evaluated candidates mitigates same-family self-preference bias where a model rewards its own phrasing style over rubric adherence. However, cross-family separation does **not** eliminate other well-known judge biases that remain uncontrolled in the current harness:
+- **Leniency bias:** Observed directly in both naive judges (`FN = 0` everywhere; `naive_8b` FP = 3/10, `naive_72b` FP = 2/10).
+- **Verbosity bias:** `v2-improved-pr` used `18,087` generation tokens versus `11,013` for `v1-baseline` (`+64%`); judges can favor longer, more structured answers independently of correctness.
+- **Reference-answer anchoring & rubric/prompt coupling:** `v2-improved-pr`'s system prompt mirrors the calibrated judge's rubric structure, and the judge receives `reference_answer` inline.
+- **Few-shot ordering & distribution shift:** Calibration items use authored responses rather than live Llama outputs, and few-shot ordering sensitivity is not ablated.
 
 ### 3.3 Deterministic Pre-Checks + Few-Shot Rubric Judge
 
@@ -62,34 +67,48 @@ Pure prompt-based judging still misses bracket-citation bugs on long contexts. I
 - Fabricated citations absent from retrieved chunks
 - Expected `doc_id`s missing from candidate citations
 
-Combined with 4 boundary few-shot examples (one per failure category) and strict JSON parsing with single-turn retry on malformed JSON, the judge converts subjective "helpfulness" into repeatable rubric enforcement.
+Combined with 4 boundary few-shot examples (one per failure category) and strict JSON parsing with single-turn retry on malformed JSON, the judge converts subjective "helpfulness" into repeatable rubric enforcement—at a `5.8×` prompt-token overhead (`30,864` vs `5,295` prompt tokens across the 20 calibration items).
 
-### 3.4 Calibration Metrics & Three-State Exit Codes
+**Separating deterministic vs. semantic failures:** Because `v3-regressed-pr` removes `[KB-xxx]` citation tags and the pre-check flags missing doc IDs, **21 of the 35 regressed items (60%)** fail solely on missing citations with content the judge rated accurate (`factual_accuracy` 6, `citation_grounding` 9, `policy_compliance` 4, `unanswerable_refusal` 2), whereas **14 of 35 (40%)** fail on genuine semantic errors (unauthorized goodwill credits, speculation/hallucination, numeric errors: `factual_accuracy` 2, `policy_compliance` 4, `unanswerable_refusal` 8). A regex check alone would have blocked `v3-regressed-pr`; the LLM judge's incremental value is demonstrated on the 14 semantic failures. Production reporting should always break out regex-only vs. semantic-only failure counts.
+
+### 3.4 Calibration Metrics, Statistical Power & Three-State Exit Codes
 
 Calibration computes exact statistics in pure Python (`src/eval_harness/metrics.py`):
 
-- **Cohen's $\kappa$:** $\kappa = \frac{p_o - p_e}{1 - p_e}$ on binary `PASS`/`FAIL` verdicts. Unlike raw accuracy, $\kappa$ penalizes an always-PASS judge to `0.000` on balanced splits.
+- **Cohen's $\kappa$:** $\kappa = \frac{p_o - p_e}{1 - p_e}$ on binary `PASS`/`FAIL` verdicts. Unlike raw accuracy, $\kappa$ penalizes an always-PASS judge to `0.000` on balanced splits. Because human labels are balanced exactly 10/10, chance agreement is $p_e = 0.5$ regardless of judge predictions, so **$\kappa = 2 \cdot \text{agreement} - 1$** identically on this split.
+- **Sample-size intervals & operating characteristics ($n = 20$):** The $\kappa \ge 0.75$ floor equals $\ge 18/20$ agreements (at most 2 disagreements), meaning `naive_72b` (18/20, PASS) and `naive_8b` (17/20, ABORT) differ by one item. At $n = 20$, `20/20` agreement has an exact Clopper-Pearson 95% CI of `[83.2%, 100.0%]` (Wilson `[83.9%, 100.0%]`), whose lower bound maps to $\kappa \approx 0.663$—below the `0.75` floor (asymptotic and bootstrap CIs are degenerate at $\kappa = 1$). Under the exact binomial distribution for `≤ 2 errors in 20`:
+  - True agreement `90%` ($\kappa = 0.80$) falsely aborts **32.3%** of runs.
+  - True agreement `85%` ($\kappa = 0.70$) falsely passes **40.5%** of runs.
+  - True agreement `80%` ($\kappa = 0.60$) falsely passes **20.6%** of runs.
+- **Leniency asymmetry:** Overall $\kappa$ weights FP and FN symmetrically, allowing `naive_72b` to pass ($\kappa = 0.800$) despite a `20%` false-pass rate (`2/10`, exact 95% CI `2.5–55.6%`) concentrated in `citation_grounding` ($\kappa = 0.2857$). Production harnesses should enforce a judge false-pass ceiling (`FP = 0`) or per-category judge $\kappa$ floor alongside overall $\kappa$.
 - **Spearman's $\rho$:** Tie-averaged rank correlation between human 1–5 ratings and judge 1–5 ratings.
 - **Confusion Matrix & F1:** `TP / FP / TN / FN`, precision, recall, F1, and Mean Absolute Score Error (MAE).
 
-The CLI (`eval-gate`) distinguishes three exit codes so CI pipelines can treat infrastructure/judge failures differently from product regressions:
+The CLI (`eval-gate`) distinguishes three exit codes so CI pipelines can treat judge calibration failures differently from product regressions:
 
 - `0` (`PASS`): Judge calibrated ($\kappa \ge 0.75$) and candidate meets all quality gates.
 - `1` (`FAIL_REGRESSION`): Judge calibrated, candidate regressed overall pass rate (`delta < 0`), overall mean score (`delta < 0`), or any individual category (`delta < -5 pp`).
-- `2` (`ABORT_UNCALIBRATED`): Judge failed calibration ($\kappa < 0.75$). Blocking with `exit 2` alerts ML/platform owners to repair the judge prompt or model instead of blaming the PR author.
+- `2` (`ABORT_UNCALIBRATED`): Judge failed calibration ($\kappa < 0.75$). Blocking with `exit 2` alerts ML/platform owners to repair the judge prompt or model instead of blaming the PR author. Both live CI (`eval-gate calibrate --strict`) and `render_pr_comment()` in `src/eval_harness/gate.py` suppress candidate scorecards whenever `exit_code == 2` so an unreliable judge cannot approve or reject changes.
+- **Current exit-code limitations:** `eval-gate replay` maps unknown `--judge-mode` / `--candidate` arguments to exit `64` (`EX_USAGE`) so typos cannot mimic `exit 2`, but no dedicated exit code (e.g., `exit 3` for `INFRA_ERROR`) currently distinguishes exhausted HF API retries or unrepairable judge JSON from a product regression (uncaught exceptions exit `1`), and Python `argparse` syntax errors still exit `2`.
 
-### 3.5 Per-Category Regression Guard
+### 3.5 Per-Category Regression Guard & Threshold Granularity
 
 Overall pass-rate deltas can mask localized safety regressions (e.g., `+15 pp` on factual accuracy hiding a `-20 pp` drop on policy compliance). `evaluate_gate()` enforces both overall non-regression (`max_overall_pass_rate_drop=0.0`, `max_overall_score_drop=0.0`) and a per-category ceiling (`max_category_pass_rate_drop=0.05`).
+
+- **Granularity at `n = 10` per category:** With 10 items per category, the smallest nonzero drop is `10 pp`, so the `≤ 5 pp` ceiling permits **zero net drops**.
+- **Net vs. paired gating & ceiling effects:** Gate checks compare net category/overall pass rates rather than paired item-level flips (a PR that fixes 1 item and breaks 1 item in the same category passes net non-regression). On the 40-item split, `v2-improved-pr` vs `v1-baseline` (`5 improved, 0 regressed`) yields an exact paired McNemar two-sided **$p = 0.0625$** (one-sided $p = 0.0312$; Wilson 95% CIs `35/40 = [73.9%, 94.5%]` vs `40/40 = [91.2%, 100.0%]`), while `v3-regressed-pr` vs `v1-baseline` (`0 improved, 35 regressed`) yields $p = 5.82 \times 10^{-11}$. Once a `40/40` candidate becomes baseline, the split hits ceiling: further improvements are undetectable and any single flaky verdict triggers a block under `0.0` overall tolerance.
 
 ---
 
 ## 4. Failure Modes & Mitigations
 
-| Failure Mode | Detection | Mitigation |
+| Failure Mode | Detection | Mitigation / Known Gap |
 | --- | --- | --- |
-| HF Inference Router 429 / 5xx spikes | HTTP status inspection in `HFRouterClient` | Bounded concurrency (`asyncio.Semaphore(6)`), `Retry-After` honoring, truncated exponential backoff with jitter (up to 4 retries) |
-| Malformed non-JSON judge output | `_extract_json_object()` parser | Strips markdown fences, extracts JSON object, performs one targeted JSON-repair retry before failing loudly |
-| Judge drift after upstream model updates | Calibration gate runs before every live PR gate | Aborts with `exit 2` whenever $\kappa < 0.75$ |
-| Missing `HF_TOKEN` on untrusted fork PRs | Dual-workflow split (`ci.yml` vs `eval-gate.yml`) | `ci.yml` always runs offline unit/integration tests + offline `eval-gate replay` verification without secrets; `eval-gate.yml` runs live HF checks when `HF_TOKEN` is present |
-| Judge score / boolean mismatch | Post-parse consistency check in `LLMJudge.evaluate()` | Enforces consistent `4–5 = PASS`, `1–3 = FAIL` mapping in calibrated mode |
+| HF Inference Router 429 / 5xx spikes | HTTP status inspection in `HFRouterClient` | Bounded concurrency (`asyncio.Semaphore(6)`), `Retry-After` honoring, truncated exponential backoff with jitter (up to 4 retries). *Gap:* exhausted retries raise uncaught errors exiting `1`; production should map infra failures to `exit 3`. |
+| Malformed non-JSON judge output | `_extract_json_object()` parser | Strips markdown fences, extracts JSON object, performs one targeted JSON-repair retry before failing loudly. |
+| Judge drift after upstream model updates | Calibration gate runs before every live PR gate | Aborts with `exit 2` whenever $\kappa < 0.75$. *Gap:* detection power is limited at $n = 20$ (true $\kappa = 0.70$ passes `40.5%` of runs; true $\kappa = 0.80$ falsely aborts `32.3%`). Pin model revisions and expand calibration to 100+ held-out items. |
+| Judge leniency / per-category blind spots | Per-category calibration breakdown (`naive_72b` `citation_grounding` $\kappa = 0.2857$) | Currently only overall $\kappa \ge 0.75$ gates CI. Production should add a false-pass cap (`FP = 0`) and per-category judge $\kappa$ floor. |
+| CLI usage error vs. uncalibrated abort collision | `eval-gate replay` unknown args vs `argparse` default exit code `2` | Unknown `--judge-mode`/`--candidate` arguments in `cli.py` now return exit `64` (`EX_USAGE`). *Remaining gap:* `argparse` syntax errors still exit `2`; override `ArgumentParser.error()` in production to return `64`. |
+| Baseline drift & public benchmark overfitting | Comparing candidate against frozen recorded baseline | Re-judge the baseline alongside the candidate in the same CI run (same judge revision) and keep a private held-out canary split outside the repo. |
+| Missing `HF_TOKEN` on untrusted fork PRs | Dual-workflow split (`ci.yml` vs `eval-gate.yml`) | `ci.yml` always runs offline unit/integration tests + offline `eval-gate replay` verification without secrets; `eval-gate.yml` runs live HF checks when `HF_TOKEN` is present. |
+| Judge score / boolean mismatch | Post-parse consistency check in `LLMJudge.evaluate()` | Enforces consistent `4–5 = PASS`, `1–3 = FAIL` mapping in calibrated mode. |

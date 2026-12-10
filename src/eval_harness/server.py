@@ -21,7 +21,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RESULTS_PATH = REPO_ROOT / "bench" / "results" / "results.json"
 CAL_TRACES_PATH = REPO_ROOT / "bench" / "results" / "calibration_traces.jsonl"
 CAND_TRACES_PATH = REPO_ROOT / "bench" / "results" / "candidate_traces.jsonl"
-UI_INDEX_PATH = REPO_ROOT / "ui" / "index.html"
+UI_DIR = REPO_ROOT / "ui"
+UI_INDEX_PATH = UI_DIR / "index.html"
+UI_DATA_DIR = UI_DIR / "data"
 ARCH_SVG_PATH = REPO_ROOT / "doc" / "architecture.svg"
 
 
@@ -80,9 +82,20 @@ def create_app(
 
     @app.get("/architecture.svg")
     def architecture_svg() -> FileResponse:
-        if not ARCH_SVG_PATH.exists():
+        svg_path = UI_DIR / "architecture.svg" if (UI_DIR / "architecture.svg").exists() else ARCH_SVG_PATH
+        if not svg_path.exists():
             raise HTTPException(status_code=404, detail="architecture.svg not rendered yet")
-        return FileResponse(ARCH_SVG_PATH, media_type="image/svg+xml")
+        return FileResponse(svg_path, media_type="image/svg+xml")
+
+    @app.get("/data/{filename}")
+    def static_ui_data(filename: str) -> FileResponse:
+        allowed = {"results.json", "calibration.json", "candidate_traces.json"}
+        if filename not in allowed:
+            raise HTTPException(status_code=404, detail=f"Unknown UI data file '{filename}'")
+        target = UI_DATA_DIR / filename
+        if not target.exists():
+            raise HTTPException(status_code=404, detail=f"UI data file '{filename}' not exported yet")
+        return FileResponse(target, media_type="application/json")
 
     @app.get("/api/results")
     def get_results() -> dict:

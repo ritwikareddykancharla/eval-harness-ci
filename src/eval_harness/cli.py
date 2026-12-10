@@ -167,10 +167,10 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     cal_key = args.judge_mode
     if cal_key not in results.calibration_runs:
         print(f"Calibration mode '{cal_key}' not found in {args.results}", file=sys.stderr)
-        return 2
+        return 64
     if args.baseline not in results.candidate_runs or args.candidate not in results.candidate_runs:
         print(f"Candidate '{args.baseline}' or '{args.candidate}' not found in {args.results}", file=sys.stderr)
-        return 2
+        return 64
 
     base_traces = [t for t in traces if t.candidate_name == args.baseline]
     cand_traces = [t for t in traces if t.candidate_name == args.candidate]

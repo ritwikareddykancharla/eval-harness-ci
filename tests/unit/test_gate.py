@@ -221,3 +221,5 @@ def test_gate_aborts_when_judge_uncalibrated() -> None:
     assert dec.status == "ABORT_UNCALIBRATED"
     assert dec.exit_code == EXIT_ABORT_UNCALIBRATED
     assert "ABORTED" in dec.pr_comment_markdown
+    assert "Scorecard withheld" in dec.pr_comment_markdown
+    assert "Scorecards & Per-Category Delta" not in dec.pr_comment_markdown

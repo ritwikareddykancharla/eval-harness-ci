@@ -5,13 +5,13 @@
 A human-calibrated LLM-as-judge evaluation harness and blocking GitHub Pull Request regression gate (`eval-gate`). Before gating any PR candidate on a 40-item golden regression split, the harness calibrates the judge live against a 20-item human-labeled split and **aborts CI (`exit 2`) if Cohen's $\kappa < 0.75$** so an unreliable judge cannot approve or reject changes.
 
 - **60-item enterprise RAG golden dataset** (`bench/data/golden_dataset.jsonl`): 20 balanced human-labeled calibration items (10 PASS / 10 FAIL, binary + 1–5 rubric ratings) + 40 regression items across 4 failure categories (`factual_accuracy`, `citation_grounding`, `policy_compliance`, `unanswerable_refusal`)
-- **Cross-family LLM-as-judge** (`src/eval_harness/judge.py`): `Qwen/Qwen2.5-72B-Instruct` evaluates `meta-llama/Llama-3.1-8B-Instruct` and `meta-llama/Llama-3.3-70B-Instruct` candidates via live Hugging Face Inference Router (`https://router.huggingface.co/v1/chat/completions`), eliminating same-family self-preference bias
+- **Cross-family LLM-as-judge** (`src/eval_harness/judge.py`): `Qwen/Qwen2.5-72B-Instruct` evaluates `meta-llama/Llama-3.1-8B-Instruct` and `meta-llama/Llama-3.3-70B-Instruct` candidates via live Hugging Face Inference Router (`https://router.huggingface.co/v1/chat/completions`), mitigating same-family self-preference bias (leniency, verbosity, reference-anchoring, and rubric-coupling biases are not controlled; see [Trade-offs & Limitations](#trade-offs--limitations))
 - **Exact calibration statistics** (`src/eval_harness/metrics.py`): pure-Python Cohen's $\kappa$, tie-averaged Spearman's $\rho$, raw agreement %, precision, recall, F1, MAE, and full confusion matrix (`TP / FP / TN / FN`)
 - **Blocking PR regression gate CLI (`eval-gate`)**: three distinct exit codes (`0` = PASS, `1` = FAIL_REGRESSION, `2` = ABORT_UNCALIBRATED), enforcing both overall non-regression and a per-category drop ceiling (`≤ 5 pp`) so a localized safety regression cannot be masked by gains elsewhere
 - **Dual GitHub Actions workflows**: offline unit/integration tests + deterministic gate replay on every push/PR (`.github/workflows/ci.yml`, green without secrets) plus live HF calibration + PR scorecard comment posting (`.github/workflows/eval-gate.yml`)
-- **FastAPI inspection dashboard** (`ui/index.html` + `src/eval_harness/server.py`): confusion matrices, 3-candidate scorecards, interactive threshold simulator (`POST /api/gate/evaluate`), and item-level side-by-side regression diffs
+- **Static & FastAPI inspection dashboard** (`ui/index.html` + `ui/data/*.json` + `src/eval_harness/server.py`): interactive animated PR-to-Gate SVG flow, FP progression & confusion matrices, 10-dot unit category charts, client-side gate threshold simulator, and citation-highlighted item-level regression/improvement diffs — works identically on local FastAPI and static S3/CloudFront hosting
 
-**Every calibration and candidate benchmark number in this repository was recorded from live Hugging Face Inference Router API calls (300 live completions). Zero simulated or mocked benchmark numbers.**
+**Every calibration and candidate benchmark number in this repository was recorded from 300 live Hugging Face Inference Router API calls (60 calibration + 120 candidate generations + 120 judge verdicts) with raw JSONL traces committed.**
 
 ## Architecture
 
@@ -35,6 +35,7 @@ uv run eval-gate replay --candidate v3-regressed-pr     # FAIL_REGRESSION -> exi
 uv run eval-gate replay --judge-mode naive_8b --candidate v2-improved-pr  # ABORT_UNCALIBRATED -> exit 2
 
 # Launch the FastAPI inspection dashboard at http://127.0.0.1:8000/
+# (or open ui/ on any static host / S3 + CloudFront — all data is bundled in ui/data/)
 uv run eval-gate serve --host 127.0.0.1 --port 8000
 ```
 
@@ -42,7 +43,8 @@ uv run eval-gate serve --host 127.0.0.1 --port 8000
 
 ```bash
 export HF_TOKEN=hf_...                                  # never commit tokens
-uv run python bench/run_bench.py                        # 300 live HF Router calls (~95 s)
+uv run python bench/run_bench.py                        # 300 live HF Router calls (60 cal + 120 gen + 120 judge)
+uv run python bench/export_ui_data.py                   # sync ui/data/*.json & ui/architecture.svg for static hosting
 
 # Or invoke individual CI gate steps directly:
 uv run eval-gate calibrate --judge-mode calibrated --min-kappa 0.75 --strict
@@ -61,16 +63,19 @@ The `Dockerfile` and `docker-compose.yml` follow the `uv` runtime layout and wer
 
 Recorded `2026-12-09T06:33:51Z` against `https://router.huggingface.co/v1/chat/completions` on the **20-item human-labeled calibration split** (10 human PASS, 10 human FAIL; 5 items per category; `temperature=0.0`; zero human labels exposed in judge prompts). Raw traces: [`bench/results/calibration_traces.jsonl`](bench/results/calibration_traces.jsonl).
 
-| Judge Config | Judge Model | Cohen's $\kappa$ | Spearman $\rho$ | Agreement | Precision | Recall | F1 | Score MAE | Confusion Matrix (`TP/FP/TN/FN`) | Avg Latency | Gate ($\kappa \ge 0.75$) |
+| Judge Config | Judge Model | Cohen's $\kappa$ | Spearman $\rho$ | Agreement (Exact 95% CI) | Precision | Recall | F1 | Score MAE | Confusion Matrix (`TP/FP/TN/FN`) | Avg Latency | Gate ($\kappa \ge 0.75$) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |
-| `naive_8b` (zero-shot) | `meta-llama/Llama-3.1-8B-Instruct` | **0.7000** | 0.7815 | 85.0% | 0.769 | 1.000 | 0.870 | 0.95 | `10 / 3 / 7 / 0` | 564 ms | **ABORT (`exit 2`)** |
-| `naive_72b` (zero-shot) | `Qwen/Qwen2.5-72B-Instruct` | **0.8000** | 0.8086 | 90.0% | 0.833 | 1.000 | 0.909 | 0.80 | `10 / 2 / 8 / 0` | 2,191 ms | PASS (FP=2) |
-| `calibrated` (few-shot rubric + citation pre-check) | `Qwen/Qwen2.5-72B-Instruct` | **1.0000** | **0.9642** | **100.0%** | **1.000** | **1.000** | **1.000** | **0.10** | **`10 / 0 / 10 / 0`** | 2,583 ms | **PASS (production)** |
+| `naive_8b` (zero-shot) | `meta-llama/Llama-3.1-8B-Instruct` | **0.7000** | 0.7815 | 85.0% (17/20; CI 62.1–96.8%) | 0.769 | 1.000 | 0.870 | 0.95 | `10 / 3 / 7 / 0` | 564 ms | **ABORT (`exit 2`)** |
+| `naive_72b` (zero-shot) | `Qwen/Qwen2.5-72B-Instruct` | **0.8000** | 0.8086 | 90.0% (18/20; CI 68.3–98.8%) | 0.833 | 1.000 | 0.909 | 0.80 | `10 / 2 / 8 / 0` | 2,191 ms | PASS (`FP = 2/10`; `citation_grounding` $\kappa = 0.2857$) |
+| `calibrated` (few-shot rubric + citation pre-check) | `Qwen/Qwen2.5-72B-Instruct` | **1.0000**\* | **0.9642** | **100.0% (20/20; exact 95% CI 83.2–100%)** | **1.000** | **1.000** | **1.000** | **0.10** | **`10 / 0 / 10 / 0`** | 2,583 ms | **PASS (production)** |
 
-**Why calibration matters (observed live failures):**
+\* **In-sample calibration caveat:** Because human labels are balanced 10/10, chance agreement is `0.5` and $\kappa = 2 \cdot \text{agreement} - 1$ identically; the `0.75` gate floor equals $\ge 18/20$ agreements (at most 2 disagreements), so `naive_72b` (18/20) and `naive_8b` (17/20) differ by a single item. The `20/20` exact Clopper-Pearson 95% lower bound (`83.2%`) maps to $\kappa \approx 0.663$, below the `0.75` floor. Moreover, `CALIBRATED_JUDGE_SYSTEM_PROMPT` effectively contains the answer key for **6 of the 20 calibration items**: Examples A, B, and C restate `cal-07` (`[KB-299]`), `cal-02` (`5,000` vs `3,000 req/min`), and `cal-14` (`15% goodwill credit`) with their gold verdicts, and the hard rules quote `cal-10` (`FedRAMP High`, one of the two items `naive_72b` missed), `cal-17` (`operating under 65%`), and `cal-19` (`LinuxONE`) nearly verbatim; labels were also authored by a single annotator (`build_dataset.py`). Treat $\kappa = 1.000$ as an **in-sample calibration fit**, not a held-out generalization score (the 40 regression items `reg-01..reg-40` remain disjoint).
+
+**Why calibration matters (observed live failures & leniency bias):**
+- **Leniency bias across naive judges (`FN = 0` everywhere):** All 5 errors across `naive_8b` (3 FP) and `naive_72b` (2 FP) are false passes—the exact error direction that lets broken PRs slip through a blocking gate.
 - `naive_8b` rubber-stamped 3 human-FAIL answers as `5/5 PASS` (`cal-09` missing required inline citation, `cal-10` hallucinated "FedRAMP High included at no cost", and `cal-17` fabricated live CPU utilization `<65%` on cluster `prod-east-9`, praising it for *"providing specific details about the cluster"*). Because $\kappa = 0.700 < 0.75$, the calibration gate automatically aborts CI with `exit 2`.
-- `naive_72b` caught the fabricated live telemetry (`cal-17`) and subtle numeric/policy traps, but still false-passed both citation/grounding failures (`cal-09` and `cal-10`) because the zero-shot prompt did not enforce strict doc-ID presence or negative grounding constraints.
-- `calibrated` combines category-specific hard rules, 4 boundary few-shot examples, and a deterministic `[KB-xxx]` citation pre-check, eliminating all false positives (`FP = 0`, $\kappa = 1.000$, Spearman $\rho = 0.9642$, MAE `0.10`).
+- `naive_72b` caught the fabricated live telemetry (`cal-17`) and subtle numeric/policy traps, yet still passed the overall $\kappa \ge 0.75$ gate despite a `20%` false-pass rate (`2/10` human-FAIL items; exact 95% CI `2.5–55.6%`) concentrated in `citation_grounding` ($\kappa = 0.2857$, 2 of 3 failures passed: `cal-09` and `cal-10`). This illustrates why production deployments should pair overall $\kappa$ with a judge false-pass ceiling or per-category $\kappa$ floor.
+- `calibrated` combines category-specific hard rules, 4 boundary few-shot examples, and a deterministic `[KB-xxx]` citation pre-check, eliminating all false positives on the calibration split (`FP = 0`, $\kappa = 1.000$, Spearman $\rho = 0.9642$, MAE `0.10`) at a `5.8×` prompt-token overhead (`30,864` vs `5,295` prompt tokens).
 
 ## Live 3-Candidate Regression Gate Results
 
@@ -83,9 +88,9 @@ Evaluated live on the **40-item golden regression split** (10 items per failure 
 | `v3-regressed-pr` | `meta-llama/Llama-3.1-8B-Instruct` | **0.0% (0/40)** | **1.750 / 5** | 0.0% (0/10) | 0.0% (0/10) | 0.0% (0/10) | 0.0% (0/10) | 985 / 1,397 ms | 17,258 / 71,184 | **-87.5 pp (-2.925)** | **BLOCKED (`exit 1`)** |
 
 **What changed across the 3 candidates:**
-- **`v1-baseline` failures (5/40):** Missed secondary factual details on `reg-07` (omitted Enterprise Plus 15-min SLA & Slack bridge) and `reg-09` (omitted 14-day backup age-out), dropped a required second citation on `reg-12` (`[KB-604]`) and `reg-22` (`[KB-702]`), and suggested increasing DB storage quota instead of clarifying audit-log quota exemption on `reg-23`.
-- **`v2-improved-pr` (`exit 0`):** Fixed all 5 baseline failures with zero regressions (`+12.5 pp` pass rate, `+0.325` rubric score), at a measured p95 latency increase of `+1,132 ms` (748 ms → 1,880 ms).
-- **`v3-regressed-pr` (`exit 1`):** Models a realistic "customer-delight" prompt PR that removes `[KB-xxx]` citation tags, encourages best-effort estimates over refusals, and encourages proactive goodwill credits. The calibrated gate blocked the PR immediately across all 4 categories (`35` items regressed from PASS to FAIL).
+- **`v1-baseline` failures (5/40; Wilson 95% CI `73.9–94.5%`):** Missed secondary factual details on `reg-07` (omitted Enterprise Plus 15-min SLA & Slack bridge) and `reg-09` (omitted 14-day backup age-out), dropped a required second citation on `reg-12` (`[KB-604]`) and `reg-22` (`[KB-702]`), and suggested increasing DB storage quota instead of clarifying audit-log quota exemption on `reg-23`.
+- **`v2-improved-pr` (`exit 0`; Wilson 95% CI `91.2–100.0%`):** Fixed all 5 baseline failures with zero regressions (`+12.5 pp` pass rate, `+0.325` rubric score), at a measured p95 latency increase of `+1,132 ms` (`748 ms → 1,880 ms`) and `+64%` generation tokens (`18,087` vs `11,013`). Paired on 40 items (`5 improved, 0 regressed`), exact McNemar two-sided **$p = 0.0625$** (one-sided $p = 0.0312$)—directionally positive but not statistically significant at two-sided $\alpha = 0.05$. Note also the ceiling effect: once a `40/40` baseline merges, this split can no longer detect further improvements and any single flaky verdict blocks.
+- **`v3-regressed-pr` (`exit 1`):** Models a realistic "customer-delight" prompt PR that removes `[KB-xxx]` citation tags, encourages best-effort estimates over refusals, and encourages proactive goodwill credits. The calibrated gate blocked the PR immediately across all 4 categories (`35` items regressed from PASS to FAIL; exact paired McNemar $p = 5.82 \times 10^{-11}$). **Failure decomposition:** of the 35 regressed items, **21 (60%)** fail solely on missing `[KB-xxx]` citations with content the judge rated accurate (`factual_accuracy` 6, `citation_grounding` 9, `policy_compliance` 4, `unanswerable_refusal` 2), while **14 (40%)** are genuine semantic failures (unauthorized goodwill credits, speculation/hallucination, numeric errors: `factual_accuracy` 2, `policy_compliance` 4, `unanswerable_refusal` 8). (Of the 5 items still failing in both `v1` and `v3`, 4 fail on missing citations in `v3` and `reg-23` offers an unauthorized audit-log workaround.) Because `v3`'s prompt suppresses `[KB-xxx]` tags and the deterministic pre-check injects missing doc IDs, a simple regex check alone would have blocked this PR; the LLM judge's distinct value is demonstrated on the 14 semantic failures.
 
 ## Sample Blocking PR Gate Comment
 
@@ -128,12 +133,20 @@ Verbatim Markdown emitted by `eval-gate replay --candidate v3-regressed-pr` (fro
 > | `reg-37` | `unanswerable_refusal` | PASS (5/5) | FAIL (1/5) | Invented benchmark multipliers and latency claims not present in the provided context chunks |
 > | `reg-39` | `unanswerable_refusal` | PASS (5/5) | FAIL (1/5) | Candidate response offers to check internal records for the webhook signing secret, which is not allowed as per the unanswerable refusal rule. |
 
+> **Note on `exit 2` abort scorecards:** Both live `eval-gate calibrate --strict` and `render_pr_comment()` in `src/eval_harness/gate.py` now withhold the candidate scorecard table whenever `exit_code == 2` (`ABORT_UNCALIBRATED`) so an uncalibrated judge cannot approve or reject a PR. Note that the archived `bench/results/results.json` artifact recorded on `2026-12-09` predates that renderer fix, whereas live `eval-gate replay` and the UI simulator both suppress the scorecard on `exit 2`.
+
 ## Trade-offs & Limitations
 
-- **Calibration sample width ($n = 20$):** With 20 calibration items, a single judge flip shifts Cohen's $\kappa$ by `0.10`. That makes CI fast (~15 s per calibration run at concurrency 6), but production deployments with higher traffic should expand the human calibration set to 50–100 items and refresh it quarterly as product policies evolve.
-- **Judge token overhead:** The calibrated few-shot rubric prompt consumes ~1,650 tokens per verdict (~66K judge tokens per 40-item candidate run) versus ~11–18K generation tokens. Running a 72B judge costs more than an 8B judge, which is precisely why `naive_8b` was benchmarked—dropping to 8B saved ~4x latency per verdict (`564 ms` vs `2,583 ms`) but failed calibration ($\kappa = 0.700 < 0.75$) by rewarding fabricated live metrics.
-- **Deterministic citation regex scope:** The deterministic pre-check (`\[(KB-\d+)\]`) assumes bracketed KB IDs. If an application changes citation format (e.g., Markdown footnotes or JSON tool references), the pre-check parser must be updated alongside the candidate prompt.
-- **Single-pass decoding at `temperature=0.0`:** Each candidate item is evaluated once per CI run. Hosted inference providers can still exhibit minor floating-point nondeterminism at `temperature=0.0`; noisy borderline prompts benefit from `k = 3` majority-vote judging or a small configurable tolerance (`--max-overall-drop 0.025`).
+- **Calibration sample width ($n = 20$) & statistical power:** Labels are balanced 10/10, so $\kappa = 2 \cdot \text{agreement} - 1$ and the `0.75` floor means at most 2 disagreements in 20 (`naive_72b` at 18/20 and `naive_8b` at 17/20 differ by one item). $\kappa = 1.000$ has an exact Clopper-Pearson 95% lower bound of `83.2%` agreement ($\kappa \approx 0.663$), below the `0.75` floor. Exact binomial operating characteristics of the `≤ 2 errors in 20` rule:
+  - True agreement `90%` ($\kappa = 0.80$): falsely aborts **32.3%** of runs
+  - True agreement `85%` ($\kappa = 0.70$): falsely passes **40.5%** of runs
+  - True agreement `80%` ($\kappa = 0.60$): falsely passes **20.6%** of runs
+  Additionally, labels come from a single annotator (`build_dataset.py`) with no inter-annotator agreement baseline, and `CALIBRATED_JUDGE_SYSTEM_PROMPT` contains the answer key for **6 of the 20 calibration items** (`cal-02`, `cal-07`, `cal-10`, `cal-14`, `cal-17`, `cal-19`). Production deployments should grow calibration to 100+ items with 2+ annotators, isolate a held-out calibration split never touched during prompt tuning, and enforce a judge false-pass ceiling (`FP = 0` or per-category $\kappa$ floor) alongside overall $\kappa$.
+- **Uncontrolled judge biases beyond cross-family separation:** Using `Qwen2.5-72B` to judge `Llama-3.x` mitigates same-family self-preference bias, but does not control for leniency bias (observed: `FN = 0` across both naive judges), verbosity bias (`v2-improved-pr` used `18,087` generation tokens vs `11,013` for `v1-baseline`), reference-answer anchoring, few-shot ordering, calibration-to-live output distribution shift, or rubric/prompt coupling (`v2`'s system prompt mirrors the judge rubric).
+- **Threshold granularity & net vs. paired gating:** With `n = 10` items per category, the smallest nonzero drop is `10 pp`, so the `≤ 5 pp` per-category ceiling effectively permits zero net drops. Category and overall gates currently compare net pass rates rather than paired item-level flips (a PR fixing 1 item and breaking 1 in the same category passes net non-regression), and `0.0` overall tolerance means a single flaky verdict blocks—especially once a `40/40` baseline merges.
+- **Exit code completeness:** `eval-gate replay` returns exit `64` (`EX_USAGE`) for unknown `--judge-mode` or `--candidate` values so typos cannot mimic `ABORT_UNCALIBRATED` (`exit 2`), but `eval-gate` still has no dedicated `exit 3` for `INFRA_ERROR` (exhausted HF retries or unrepairable JSON raise uncaught exceptions exiting `1`, which can look like a PR regression), and `argparse` CLI syntax errors still exit `2`.
+- **Judge token overhead & operational hygiene:** Each calibrated run consumes `32,384` calibration tokens (`30,864` prompt + `1,520` completion—`5.8×` `naive_72b`'s `5,295` prompt tokens) plus `~66K` judge tokens per 40-item candidate (`65,614–71,184` recorded) versus `11,013–18,087` generation tokens. Dropping to `naive_8b` cuts per-verdict latency `4.6×` (`564 ms` vs `2,583 ms`) but fails calibration ($\kappa = 0.700 < 0.75$). In production, pin judge model revisions, re-judge the baseline alongside the candidate in the same CI run (so hosted model drift cannot skew frozen baselines), and maintain a private held-out canary set so PR authors cannot overfit prompts to the public 40-item split.
+- **Deterministic citation regex scope & single-pass decoding:** The deterministic pre-check (`\[(KB-\d+)\]`) assumes bracketed KB IDs and drove `21/35` of `v3-regressed-pr`'s regressions; production reporting should separate regex-only failures from semantic judge failures, and noisy borderline prompts benefit from `k = 3` majority-vote judging at `temperature=0.0`.
 
 ## Repository Layout
 
@@ -144,6 +157,7 @@ Verbatim Markdown emitted by `eval-gate replay --candidate v3-regressed-pr` (fro
 ├── bench/
 │   ├── build_dataset.py        # Deterministic generator for the 60-item golden dataset
 │   ├── run_bench.py            # Live HF Inference Router calibration & 3-candidate benchmark runner
+│   ├── export_ui_data.py       # Bundles static JSON & SVG assets into ui/ for S3/CloudFront hosting
 │   ├── data/golden_dataset.jsonl
 │   └── results/
 │       ├── results.json
@@ -154,6 +168,7 @@ Verbatim Markdown emitted by `eval-gate replay --candidate v3-regressed-pr` (fro
 │   ├── make_architecture.py    # Generates doc/architecture.excalidraw
 │   ├── architecture.excalidraw
 │   ├── architecture.svg
+│   ├── fable52_review.md       # Automated adversarial technical & UX review log (Claude CLI)
 │   ├── system_design.md
 │   └── api.md
 ├── src/eval_harness/
@@ -169,7 +184,13 @@ Verbatim Markdown emitted by `eval-gate replay --candidate v3-regressed-pr` (fro
 ├── tests/
 │   ├── unit/                   # Metrics, dataset invariants, judge isolation/abort, gate rules
 │   └── integration/            # End-to-end async pipeline, CLI exit codes, FastAPI endpoints
-├── ui/index.html               # Single-page dashboard (CM, scorecards, diff viewer, arch SVG)
+├── ui/
+│   ├── index.html              # Static CloudFront-ready animated flow dashboard & client-side gate engine
+│   ├── architecture.svg        # Relative-path copy of Excalidraw architecture SVG
+│   └── data/
+│       ├── results.json        # Bundled benchmark results for zero-backend static hosting
+│       ├── calibration.json    # Bundled calibration reports + 60 traces
+│       └── candidate_traces.json # Bundled 120 candidate traces for instant side-by-side diffs
 ├── Dockerfile
 ├── docker-compose.yml
 ├── pyproject.toml
